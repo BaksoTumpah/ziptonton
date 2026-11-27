@@ -168,12 +168,6 @@
                 style="@style/IconBtn"
                 android:contentDescription="@string/rotate"
                 android:src="@drawable/ic_rotate" />
-
-            <ImageButton
-                android:id="@+id/pip"
-                style="@style/IconBtn"
-                android:contentDescription="@string/pip"
-                android:src="@drawable/ic_pip" />
         </LinearLayout>
 
         <LinearLayout

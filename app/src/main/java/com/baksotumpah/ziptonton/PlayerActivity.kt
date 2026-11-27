@@ -69,7 +69,6 @@ class PlayerActivity : AppCompatActivity() {
         const val EXTRA_ENTRY = "entry"
         private const val SAVE_EVERY_MS = 2_000L
         private const val SCENE_EVERY_MS = 10_000L
-        private const val ACTION_PIP = "com.baksotumpah.ziptonton.PIP_TOGGLE"
         private val SPEEDS = floatArrayOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
     }
 
@@ -136,8 +135,8 @@ class PlayerActivity : AppCompatActivity() {
     private var fit = Fit.FIT
     private var videoW = 16
     private var videoH = 9
-    private var inPip = false
-    private var pipExitPending = false
+    private var restoredState = false   // activity dibuat ulang oleh sistem: mulai dalam keadaan jeda
+    private var viewSettingsApplied = false
 
     private val handler = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
@@ -167,12 +166,6 @@ class PlayerActivity : AppCompatActivity() {
     private val hideMode = Runnable { modeLabel.visibility = View.GONE }
     private val hideRestart = Runnable { restartBtn.visibility = View.GONE }
 
-    private val pipReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == ACTION_PIP) togglePlay()
-        }
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_player)
@@ -180,11 +173,14 @@ class PlayerActivity : AppCompatActivity() {
         audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         zipUri = Uri.parse(intent.getStringExtra(EXTRA_URI) ?: run { finish(); return })
         filmKey = intent.getStringExtra(EXTRA_KEY) ?: run { finish(); return }
-        val entry = intent.getStringExtra(EXTRA_ENTRY)
+        // Setelah dibuat ulang sistem, lanjut dari part yang terakhir diputar (bukan part awal di intent)
+        val entry = savedInstanceState?.getString("entry") ?: intent.getStringExtra(EXTRA_ENTRY)
 
+        restoredState = savedInstanceState != null
         bindViews()
         hideSystemBars()
-        ContextCompat.registerReceiver(this, pipReceiver, IntentFilter(ACTION_PIP), ContextCompat.RECEIVER_NOT_EXPORTED)
+        applySavedViewSettings()
+        if (savedInstanceState?.getBoolean("locked") == true) setLocked(true)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -200,7 +196,7 @@ class PlayerActivity : AppCompatActivity() {
         io.execute {
             val ix = try { Library.loadIndexed(this, zipUri) } catch (e: Exception) { null }
             val v = ix?.videos
-            allSubs = Library.subsFor(filmKey) ?: ix?.subs.orEmpty()
+            allSubs = Library.ensureSubs(this, filmKey, store.folderUri) ?: ix?.subs.orEmpty()
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 if (v.isNullOrEmpty()) {
@@ -265,9 +261,6 @@ class PlayerActivity : AppCompatActivity() {
             speedPanel.visibility = if (speedPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
             bumpControls()
         }
-        val pipBtn = findViewById<View>(R.id.pip)
-        pipBtn.visibility = if (pipSupported()) View.VISIBLE else View.GONE
-        pipBtn.setOnClickListener { if (Build.VERSION.SDK_INT >= 26) enterPip() }
         restartBtn.setOnClickListener { player?.seekTo(0); restartBtn.visibility = View.GONE }
         introBtn.setOnClickListener { showIntroMenu() }
         ccBtn.setOnClickListener { showSubMenu() }
@@ -332,7 +325,7 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun setControls(show: Boolean) {
         handler.removeCallbacks(hideControls)
-        if (locked || inPip) { controls.visibility = View.GONE; return }
+        if (locked) { controls.visibility = View.GONE; return }
         controls.visibility = if (show) View.VISIBLE else View.GONE
         if (!show) speedPanel.visibility = View.GONE
         if (show) bumpControls()
@@ -387,6 +380,7 @@ class PlayerActivity : AppCompatActivity() {
     private fun cycleFit() {
         fit = Fit.values()[(fit.ordinal + 1) % Fit.values().size]
         playerView.resizeMode = fit.mode
+        store.setFitMode(filmKey, fit.ordinal)
         showMode(getString(fit.label))
     }
 
@@ -430,7 +424,7 @@ class PlayerActivity : AppCompatActivity() {
 
         layer.setOnTouchListener { v, ev ->
             detector.onTouchEvent(ev)
-            if (locked || inPip) return@setOnTouchListener true
+            if (locked) return@setOnTouchListener true
             val w = v.width.toFloat(); val h = v.height.toFloat()
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -478,12 +472,38 @@ class PlayerActivity : AppCompatActivity() {
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (drag == Drag.SEEK) player?.seekTo(target)
+                    if (drag == Drag.BRIGHT || drag == Drag.VOLUME) saveViewSettings()
                     if (drag != Drag.NONE) handler.postDelayed(hideIndicator, 500)
                     drag = Drag.NONE
                 }
             }
             true
         }
+    }
+
+    /** Pulihkan volume dan kecerahan terakhir yang dipakai di pemutar. */
+    private fun applySavedViewSettings() {
+        if (viewSettingsApplied) return
+        viewSettingsApplied = true
+        store.lastBrightness()?.let { lv ->
+            window.attributes = window.attributes.apply { screenBrightness = lv.coerceIn(0.01f, 1f) }
+        }
+        store.lastVolume()?.let { lv ->
+            try {
+                val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                if (max > 0) audio.setStreamVolume(AudioManager.STREAM_MUSIC, Math.round(lv.coerceIn(0f, 1f) * max), 0)
+            } catch (_: Exception) {}
+        }
+    }
+
+    /** Simpan volume dan kecerahan saat ini (termasuk yang diubah lewat tombol volume fisik). */
+    private fun saveViewSettings() {
+        try {
+            val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            if (max > 0) store.setLastVolume(audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max)
+        } catch (_: Exception) {}
+        val b = window.attributes.screenBrightness
+        if (b >= 0f) store.setLastBrightness(b)
     }
 
     private fun currentBrightness(): Float {
@@ -527,6 +547,9 @@ class PlayerActivity : AppCompatActivity() {
         speedBtn.text = speedLabel(sp)
         refreshSpeedChips()
 
+        store.fitMode(filmKey)?.let { i -> Fit.values().getOrNull(i)?.let { fit = it } }
+        playerView.resizeMode = fit.mode
+
         val startItem = videos[startIdx]
         val prog = store.progress(filmKey, startItem.name)
         val startPos = if (prog != null && !prog.finished) prog.positionMs else 0L
@@ -537,7 +560,7 @@ class PlayerActivity : AppCompatActivity() {
         p.setMediaSources(videos.map { sourceFor(it) }, startIdx, startPos)
         p.addListener(listener)
         p.prepare()
-        p.playWhenReady = true
+        p.playWhenReady = !restoredState   // dibuat ulang oleh sistem: jangan langsung putar
         if (startPos > 0) showResumed(startPos)
         applyRotate()
         setControls(true)
@@ -589,7 +612,7 @@ class PlayerActivity : AppCompatActivity() {
         ccBtn.visibility = if (curSubs.isEmpty()) View.GONE else View.VISIBLE
         subPanel.visibility = View.GONE
         subOffsetMs = store.subOffset(filmKey, item.name)
-        val pref = store.subPref(filmKey)
+        val pref = store.subPref(filmKey) ?: store.lastSubPref()
         activeSub = if (pref == "off") null else (curSubs.firstOrNull { it.label == pref } ?: curSubs.firstOrNull())
         activateSub()
     }
@@ -773,7 +796,6 @@ class PlayerActivity : AppCompatActivity() {
             playBtn.setImageResource(if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
             playBtn.contentDescription = getString(if (isPlaying) R.string.pause else R.string.play)
             if (isPlaying) bumpControls() else handler.removeCallbacks(hideControls)
-            if (Build.VERSION.SDK_INT >= 26 && pipSupported()) setPictureInPictureParams(pipParams())
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -879,62 +901,17 @@ class PlayerActivity : AppCompatActivity() {
         Thumbs.saveScene(applicationContext, filmKey, item.name, bmp)
     }
 
-    // ---------------- Picture-in-picture ----------------
-
-    private fun pipSupported() =
-        Build.VERSION.SDK_INT >= 26 && packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
-
-    @RequiresApi(26)
-    private fun pipParams(): PictureInPictureParams {
-        var r = Rational(videoW.coerceAtLeast(1), videoH.coerceAtLeast(1))
-        if (r.toFloat() > 2.39f) r = Rational(239, 100)
-        if (r.toFloat() < 1 / 2.39f) r = Rational(100, 239)
-        val playing = player?.isPlaying == true
-        val icon = Icon.createWithResource(this, if (playing) R.drawable.ic_pause else R.drawable.ic_play)
-        val pi = PendingIntent.getBroadcast(this, 1, Intent(ACTION_PIP).setPackage(packageName), PendingIntent.FLAG_IMMUTABLE)
-        val label = getString(if (playing) R.string.pause else R.string.play)
-        val b = PictureInPictureParams.Builder()
-            .setAspectRatio(r)
-            .setActions(listOf(RemoteAction(icon, label, label, pi)))
-        if (Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(playing).setSeamlessResizeEnabled(true)
-        return b.build()
-    }
-
-    @RequiresApi(26)
-    private fun enterPip() {
-        try { enterPictureInPictureMode(pipParams()) } catch (_: Exception) {}
-    }
-
-    override fun onUserLeaveHint() {
-        super.onUserLeaveHint()
-        // Android 8-11: tekan Home saat film diputar -> otomatis jadi jendela kecil
-        if (Build.VERSION.SDK_INT in 26..30 && pipSupported() && player?.isPlaying == true) enterPip()
-    }
-
-    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
-        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
-        inPip = isInPictureInPictureMode
-        if (inPip) {
-            controls.visibility = View.GONE
-            indicator.visibility = View.GONE
-            restartBtn.visibility = View.GONE
-            unlockBtn.visibility = View.GONE
-        } else {
-            // Kalau setelah ini onResume -> jendela diperbesar; kalau onStop -> jendela ditutup
-            pipExitPending = true
-            setControls(true)
-        }
-    }
-
     override fun onStart() {
         super.onStart()
+        lastSubText = "\u0000"   // paksa gambar ulang subtitle setelah kembali dari aplikasi lain
         handler.removeCallbacks(subTick)
         handler.post(subTick)
     }
 
-    override fun onResume() {
-        super.onResume()
-        pipExitPending = false
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("locked", locked)   // kunci layar tetap aktif walau aplikasi dibuat ulang sistem
+        videos.getOrNull(currentIdx)?.let { outState.putString("entry", it.name) }
     }
 
     // ---------------- Siklus hidup ----------------
@@ -956,8 +933,8 @@ class PlayerActivity : AppCompatActivity() {
         super.onPause()
         saveNow()
         captureScene()
-        // Dalam jendela kecil (PiP) film tetap jalan
-        if (!(Build.VERSION.SDK_INT >= 24 && isInPictureInPictureMode)) player?.pause()
+        saveViewSettings()
+        player?.pause()   // Home / pindah aplikasi / layar mati: film langsung berhenti
     }
 
     override fun onStop() {
@@ -966,14 +943,11 @@ class PlayerActivity : AppCompatActivity() {
         cancelCountdown()
         saveNow()
         player?.pause()
-        // Jendela kecil ditutup (tombol X) -> akhiri pemutar
-        if (pipExitPending) finish()
     }
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
         saveNow()
-        try { unregisterReceiver(pipReceiver) } catch (_: Exception) {}
         player?.release()
         player = null
         io.shutdown()

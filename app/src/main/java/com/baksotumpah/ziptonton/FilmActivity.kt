@@ -107,7 +107,7 @@ class FilmActivity : AppCompatActivity() {
         io.execute {
             val f = try {
                 val ix = Library.loadIndexed(this, uri)
-                allSubs = Library.subsFor(key) ?: ix.subs
+                allSubs = Library.ensureSubs(this, key, store.folderUri) ?: ix.subs
                 val videos = ix.videos
                 val name = key.substringAfterLast('/')
                 Film(key, uri, name.substringBeforeLast('.'), 0L, 0L, videos)

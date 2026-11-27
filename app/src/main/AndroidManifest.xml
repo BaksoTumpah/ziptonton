@@ -65,7 +65,6 @@
             android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
             android:resizeableActivity="true"
-            android:supportsPictureInPicture="true"
             android:theme="@style/Theme.ZipTonton.Player" />
     </application>
 </manifest>

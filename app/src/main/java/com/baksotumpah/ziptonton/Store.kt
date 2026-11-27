@@ -111,8 +111,30 @@ class Store(context: Context) {
     fun subPref(film: String): String? = prefs.getString("c|$film", null)
 
     fun setSubPref(film: String, v: String?) {
-        prefs.edit().apply { if (v.isNullOrEmpty()) remove("c|$film") else putString("c|$film", v) }.apply()
+        prefs.edit().apply {
+            if (v.isNullOrEmpty()) remove("c|$film") else { putString("c|$film", v); putString("last_sub", v) }   // juga jadi pilihan film terakhir ditonton
+        }.apply()
     }
+
+    /** Pilihan subtitle film terakhir ditonton; dipakai untuk film yang belum punya pilihan sendiri. */
+    fun lastSubPref(): String? = prefs.getString("last_sub", null)
+
+    // ---- Ukuran video (Fit/Zoom/Isi) per film, dan yang terakhir dipakai ----
+
+    fun fitMode(film: String): Int? =
+        prefs.getString("f|$film", null)?.toIntOrNull() ?: prefs.getString("last_fit", null)?.toIntOrNull()
+
+    fun setFitMode(film: String, v: Int) {
+        prefs.edit().putString("f|$film", v.toString()).putString("last_fit", v.toString()).apply()
+    }
+
+    // ---- Volume dan kecerahan terakhir di pemutar (0..1) ----
+
+    fun lastVolume(): Float? = prefs.getString("last_vol", null)?.toFloatOrNull()
+    fun setLastVolume(v: Float) { prefs.edit().putString("last_vol", v.toString()).apply() }
+
+    fun lastBrightness(): Float? = prefs.getString("last_bright", null)?.toFloatOrNull()
+    fun setLastBrightness(v: Float) { prefs.edit().putString("last_bright", v.toString()).apply() }
 
     // ---- Pergeseran waktu subtitle (ms): positif = subtitle diperlambat, negatif = dipercepat.
     //      Disimpan per part; part yang belum pernah diatur memakai pengaturan terakhir film itu. ----
@@ -158,7 +180,7 @@ class Store(context: Context) {
     /** Pindahkan semua data satu film (progres, urutan, nama, kecepatan, subtitle, intro) ke kunci baru, mis. saat ZIP dipindah folder. */
     fun renameFilm(old: String, new: String) {
         val e = prefs.edit()
-        val prefixes = listOf("p|", "o|", "s|", "n|", "c|", "d|", "i|", "h|")
+        val prefixes = listOf("p|", "o|", "s|", "n|", "c|", "d|", "i|", "h|", "f|")
         for ((k, v) in prefs.all) {
             val pre = prefixes.firstOrNull { k.startsWith(it) } ?: continue
             val rest = k.substring(pre.length)
@@ -179,7 +201,7 @@ class Store(context: Context) {
 
     // ---- Cadangan & pemulihan ----
 
-    private val backupPrefixes = listOf("p|", "o|", "s|", "i|", "h|", "c|", "d|", "n|")
+    private val backupPrefixes = listOf("p|", "o|", "s|", "i|", "h|", "c|", "d|", "n|", "f|")
     private val backupKeys = setOf("last_film", "last_entry")
     private fun backupable(k: String) = k in backupKeys || backupPrefixes.any { k.startsWith(it) }
 

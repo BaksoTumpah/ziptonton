@@ -33,6 +33,17 @@ object Library {
     private val subsByKey = HashMap<String, List<SubFile>>()
     fun subsFor(filmKey: String): List<SubFile>? = subsByKey[filmKey]
 
+    /**
+     * Subtitle film termasuk yang ada di luar ZIP. Daftar di memori hilang kalau aplikasi dimatikan sistem
+     * di latar belakang; kalau begitu, pindai folder film sekali lagi supaya subtitle tetap muncul.
+     */
+    fun ensureSubs(context: Context, filmKey: String, folderUri: String?): List<SubFile>? {
+        subsByKey[filmKey]?.let { return it }
+        if (folderUri == null) return null
+        try { scan(context, Uri.parse(folderUri)) } catch (_: Exception) {}
+        return subsByKey[filmKey]
+    }
+
     fun scan(context: Context, treeUri: Uri): List<Film> {
         val out = ArrayList<Film>()
         if (treeUri.scheme == "file") {
