@@ -14,10 +14,10 @@ import java.util.zip.CRC32
 class SrcFile(val uri: Uri, val name: String, val size: Long)
 
 /** Satu episode yang akan masuk ZIP. */
-class PlanItem(val src: SrcFile, val entryName: String, val season: Int?, val episode: Int, val quality: String?)
+class PlanItem(val src: SrcFile, val entryName: String, val season: Int?, val episode: Int, val quality: String?, val rank: Int = 0)
 
 /** Satu film/serial (satu musim) = satu ZIP. */
-class Group(val title: String, val season: Int?, val items: List<PlanItem>) {
+class Group(val title: String, val season: Int?, val items: List<PlanItem>, val dropped: List<PlanItem> = emptyList()) {
     var selected = true
     val zipName: String get() = Organizer.safeName(if (season != null) "$title S${Organizer.pad(season)}" else title) + ".zip"
     val totalSize: Long get() = items.sumOf { it.src.size }
@@ -32,9 +32,8 @@ class Group(val title: String, val season: Int?, val items: List<PlanItem>) {
     val missing: List<Int>
         get() {
             val eps = items.map { it.episode }.toSet()
-            val lo = eps.minOrNull() ?: return emptyList()
             val hi = eps.maxOrNull() ?: return emptyList()
-            return (lo..hi).filter { it !in eps }
+            return (1..hi).filter { it !in eps }
         }
     val hasDuplicates: Boolean get() = items.map { it.episode }.toSet().size != items.size
 }
@@ -93,7 +92,17 @@ object Organizer {
     }
 
     /** Kelompokkan file video per judul + musim berdasarkan nama file. File yang polanya tidak dikenali dilewati. */
-    fun plan(files: List<SrcFile>): Plan {
+    private fun rankOf(q: String?): Int {
+        if (q == null) return 0
+        val n = Regex("""\d+""").find(q)?.value?.toIntOrNull() ?: return 0
+        return if (q.endsWith("K", ignoreCase = true)) n * 540 else n   // 4K = 2160
+    }
+
+    /**
+     * Kelompokkan file. Kalau [keepBest] aktif, untuk episode ganda hanya file dengan resolusi tertinggi
+     * (lalu ukuran terbesar) yang dimasukkan; sisanya dilewati dan tidak disentuh.
+     */
+    fun plan(files: List<SrcFile>, keepBest: Boolean = false): Plan {
         val byKey = LinkedHashMap<String, MutableList<Pair<SrcFile, Parsed>>>()
         val skipped = ArrayList<SrcFile>()
         for (f in files) {
@@ -105,7 +114,22 @@ object Organizer {
             val title = list.first().second.title
             val season = list.first().second.season
             val used = HashMap<String, Int>()
-            val items = list.sortedWith(compareBy({ it.second.episode }, { it.first.name })).map { (f, p) ->
+            val sorted = list.sortedWith(compareBy({ it.second.episode }, { it.first.name }))
+            val droppedPairs = ArrayList<Pair<SrcFile, Parsed>>()
+            val chosen: List<Pair<SrcFile, Parsed>> = if (!keepBest) sorted else {
+                val best = LinkedHashMap<Int, Pair<SrcFile, Parsed>>()
+                for (c in sorted) {
+                    val cur = best[c.second.episode]
+                    if (cur == null) best[c.second.episode] = c
+                    else {
+                        val better = rankOf(c.second.quality) > rankOf(cur.second.quality) ||
+                            (rankOf(c.second.quality) == rankOf(cur.second.quality) && c.first.size > cur.first.size)
+                        if (better) { droppedPairs += cur; best[c.second.episode] = c } else droppedPairs += c
+                    }
+                }
+                best.values.toList()
+            }
+            val items = chosen.map { (f, p) ->
                 val ext = f.name.substringAfterLast('.', "mp4").lowercase()
                 var name = (if (season != null) "$title S${pad(season)}E${pad(p.episode)}" else "$title E${pad(p.episode)}") +
                     (if (p.quality != null) " ${p.quality}" else "") +
@@ -113,11 +137,30 @@ object Organizer {
                 val n = (used[name] ?: 0) + 1
                 used[name] = n
                 if (n > 1) name += " ($n)"
-                PlanItem(f, safeName("$name.$ext"), season, p.episode, p.quality)
+                PlanItem(f, safeName("$name.$ext"), season, p.episode, p.quality, rankOf(p.quality))
             }
-            Group(title, season, items)
+            val dropped = droppedPairs.map { (f, p) -> PlanItem(f, f.name, season, p.episode, p.quality, rankOf(p.quality)) }
+            Group(title, season, items, dropped)
         }.sortedWith { a, b -> ZipIndex.naturalCompare(a.zipName, b.zipName) }
         return Plan(groups, skipped)
+    }
+
+    /** Video yang langsung ada di folder biasa (butuh izin akses file). */
+    fun listVideosInDir(dir: File): List<SrcFile> =
+        (dir.listFiles() ?: emptyArray())
+            .filter { it.isFile && it.extension.lowercase() in ZipIndex.VIDEO_EXT }
+            .sortedBy { it.name.lowercase() }
+            .map { SrcFile(Uri.fromFile(it), it.name, it.length()) }
+
+    /** Hapus file sumber (file biasa atau dokumen SAF). File biasa juga dikabarkan ke galeri supaya thumbnail lamanya hilang. */
+    private fun deleteSource(context: Context, uri: Uri): Boolean {
+        if (uri.scheme == "file") {
+            val f = File(uri.path ?: return false)
+            val ok = f.delete()
+            if (ok) try { android.media.MediaScannerConnection.scanFile(context, arrayOf(f.absolutePath), null, null) } catch (_: Exception) {}
+            return ok
+        }
+        return try { DocumentsContract.deleteDocument(context.contentResolver, uri) } catch (_: Exception) { false }
     }
 
     /** Video yang langsung ada di folder (tidak masuk subfolder). */
@@ -154,6 +197,30 @@ object Organizer {
      * dan diperiksa ulang (jumlah file, ukuran, dan CRC32 dibaca ulang dari ZIP).
      * Kalau ada langkah yang gagal atau dibatalkan, file asli tidak disentuh.
      */
+    private class Journal(val end: Long, val entries: List<ZipWriter.Entry>)
+
+    private fun writeJournal(f: File, entries: List<ZipWriter.Entry>, end: Long) {
+        val arr = org.json.JSONArray()
+        for (e in entries) arr.put(org.json.JSONObject().put("n", e.name).put("s", e.size).put("c", e.crc).put("o", e.offset))
+        val tmp = File(f.parentFile, f.name + ".tmp")
+        tmp.writeText(org.json.JSONObject().put("v", 1).put("end", end).put("entries", arr).toString())
+        if (!tmp.renameTo(f)) { f.delete(); tmp.renameTo(f) }
+    }
+
+    private fun readJournal(f: File): Journal? = try {
+        val o = org.json.JSONObject(f.readText())
+        val a = o.getJSONArray("entries")
+        Journal(o.getLong("end"), (0 until a.length()).map {
+            val e = a.getJSONObject(it)
+            ZipWriter.Entry(e.getString("n"), e.getLong("s"), e.getLong("c"), e.getLong("o"))
+        })
+    } catch (_: Exception) { null }
+
+    /**
+     * Buat satu ZIP per grup di [outDir]. Kalau terputus atau dibatalkan, file sementara (.part) dan
+     * catatannya disimpan, dan proses berikutnya melanjutkan dari file terakhir yang selesai.
+     * File asli baru dihapus setelah ZIP selesai, diberi nama final, dan lolos pemeriksaan ulang.
+     */
     fun run(context: Context, groups: List<Group>, outDir: File, deleteOriginals: Boolean, l: Listener): RunResult {
         val cr = context.contentResolver
         val failures = ArrayList<String>()
@@ -166,7 +233,9 @@ object Organizer {
             if (l.cancelled()) return RunResult(made, deleted, failures, true)
             l.onGroup(gi + 1, groups.size, g)
             val groupStart = done
-            var part: File? = null
+            var partFile: File? = null
+            var journalFile: File? = null
+            var keepPart = true
             try {
                 // Film yang belum bersubtitle masuk ke folder sendiri (ZipTonton/<judul>/) supaya subtitle bisa ditambah manual
                 val dir = if (g.needsSubtitles) File(outDir, g.folderName) else outDir
@@ -177,13 +246,28 @@ object Organizer {
                 while (File(dir, zipName).exists()) { zipName = g.zipName.removeSuffix(".zip") + " ($k).zip"; k++ }
 
                 val pf = File(dir, "$zipName.part")
-                part = pf
-                val written = ArrayList<ZipWriter.Entry>()
+                val jf = File(dir, "$zipName.part.json")
+                partFile = pf
+                journalFile = jf
+
+                // Sisa kerja sebelumnya dipakai lagi kalau masih cocok dengan rencana sekarang
+                var resumed: List<ZipWriter.Entry> = emptyList()
+                var resumeEnd = 0L
+                val old = if (pf.exists() && jf.exists()) readJournal(jf) else null
+                if (old != null && old.entries.size <= g.items.size && pf.length() >= old.end &&
+                    old.entries.indices.all { old.entries[it].name == g.items[it].entryName && old.entries[it].size == g.items[it].src.size }) {
+                    resumed = old.entries
+                    resumeEnd = old.end
+                } else { pf.delete(); jf.delete() }
+
+                val written = ArrayList<ZipWriter.Entry>(resumed)
                 RandomAccessFile(pf, "rw").use { raf ->
-                    raf.setLength(0)
+                    raf.setLength(resumeEnd)
                     val ch = raf.channel
                     val w = ZipWriter(ch)
-                    for (pi in g.items) {
+                    w.resumeFrom(resumed, resumeEnd)
+                    for ((idx, pi) in g.items.withIndex()) {
+                        if (idx < resumed.size) { done += pi.src.size; continue }   // sudah selesai di percobaan sebelumnya
                         val input = cr.openInputStream(pi.src.uri) ?: throw IllegalStateException("Tidak bisa membaca ${pi.src.name}")
                         var fileDone = 0L
                         val e = input.use { ins ->
@@ -194,29 +278,30 @@ object Organizer {
                         }
                         if (e == null) throw CancelledException()   // dibatalkan
                         written += e
+                        ch.force(false)
+                        writeJournal(jf, written, w.position)
                     }
                     w.finish()
                     ch.force(true)
                 }
 
                 l.onStatus("verify")
-                if (!verify(pf, written, l)) throw IllegalStateException("Pemeriksaan ZIP gagal")
+                if (!verify(pf, written, l)) { keepPart = false; throw IllegalStateException("Pemeriksaan ZIP gagal") }
 
-                if (!pf.renameTo(File(dir, zipName))) throw IllegalStateException("Tidak bisa memberi nama akhir pada ZIP")
-                part = null
+                if (!pf.renameTo(File(dir, zipName))) { keepPart = false; throw IllegalStateException("Tidak bisa memberi nama akhir pada ZIP") }
+                jf.delete()
+                partFile = null
                 made++
 
                 if (deleteOriginals) {
                     for (pi in g.items) {
-                        val ok = try { DocumentsContract.deleteDocument(cr, pi.src.uri) } catch (_: Exception) { false }
-                        if (ok) deleted++ else failures += "Gagal menghapus ${pi.src.name}"
+                        if (deleteSource(context, pi.src.uri)) deleted++ else failures += "Gagal menghapus ${pi.src.name}"
                     }
                 }
             } catch (_: CancelledException) {
-                part?.delete()
-                return RunResult(made, deleted, failures, true)
+                return RunResult(made, deleted, failures, true)   // .part + catatan disimpan untuk dilanjutkan
             } catch (e: Exception) {
-                part?.delete()
+                if (!keepPart) { partFile?.delete(); journalFile?.delete() }
                 failures += "${g.zipName}: ${e.message ?: e.javaClass.simpleName} (file asli tidak diubah)"
                 done = groupStart + g.totalSize
             }

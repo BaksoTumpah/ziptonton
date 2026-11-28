@@ -39,6 +39,15 @@
         android:textColor="@android:color/white"
         android:visibility="gone" />
 
+    <CheckBox
+        android:id="@+id/keepBestBox"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:checked="true"
+        android:text="@string/org_keep_best"
+        android:textColor="@android:color/white"
+        android:visibility="gone" />
+
     <TextView
         android:id="@+id/status"
         style="@style/T.Body"

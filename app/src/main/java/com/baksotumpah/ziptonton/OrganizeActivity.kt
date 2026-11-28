@@ -41,6 +41,13 @@ class OrganizeActivity : AppCompatActivity() {
     private lateinit var fileLine: TextView
     private lateinit var bar: ProgressBar
     private lateinit var deleteBox: CheckBox
+    private lateinit var keepBestBox: CheckBox
+    private var lastFiles: List<SrcFile> = emptyList()
+    private var sourceDir: java.io.File? = null   // sumber berupa folder biasa (tanpa pemilih folder)
+
+    companion object {
+        const val EXTRA_SOURCE_DIR = "source_dir"
+    }
     private lateinit var primary: MaterialButton
     private lateinit var cancelBtn: MaterialButton
 
@@ -58,6 +65,8 @@ class OrganizeActivity : AppCompatActivity() {
         fileLine = findViewById(R.id.fileLine)
         bar = findViewById(R.id.bar)
         deleteBox = findViewById(R.id.deleteBox)
+        keepBestBox = findViewById(R.id.keepBestBox)
+        keepBestBox.setOnCheckedChangeListener { _, _ -> if (lastFiles.isNotEmpty() && !OrganizeState.running) applyPlan() }
         primary = findViewById(R.id.primary)
         cancelBtn = findViewById(R.id.cancelBtn)
         findViewById<RecyclerView>(R.id.list).apply {
@@ -72,6 +81,9 @@ class OrganizeActivity : AppCompatActivity() {
             }
         }
         cancelBtn.setOnClickListener { OrganizeState.cancel.set(true); cancelBtn.isEnabled = false }
+        intent.getStringExtra(EXTRA_SOURCE_DIR)?.let { path ->
+            if (StorageAccess.hasAccess(this) && savedInstanceState == null) scanDir(java.io.File(path))
+        }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (OrganizeState.running) Toast.makeText(this@OrganizeActivity, R.string.org_back_bg, Toast.LENGTH_SHORT).show()
@@ -122,6 +134,7 @@ class OrganizeActivity : AppCompatActivity() {
         cancelBtn.visibility = View.VISIBLE
         cancelBtn.isEnabled = !OrganizeState.cancel.get()
         deleteBox.visibility = View.GONE
+        keepBestBox.visibility = View.GONE
         status.visibility = View.VISIBLE
         fileLine.visibility = View.VISIBLE
         bar.visibility = View.VISIBLE
@@ -130,27 +143,45 @@ class OrganizeActivity : AppCompatActivity() {
 
     private fun scan(uri: Uri) {
         tree = uri
+        sourceDir = null
+        runScan { Organizer.listVideos(this, uri) }
+    }
+
+    private fun scanDir(dir: java.io.File) {
+        tree = null
+        sourceDir = dir
+        runScan { Organizer.listVideosInDir(dir) }
+    }
+
+    private fun runScan(loader: () -> List<SrcFile>) {
         info.setText(R.string.org_scanning)
         primary.isEnabled = false
         io.execute {
-            val result = try {
-                Organizer.plan(Organizer.listVideos(this, uri))
-            } catch (_: Exception) { null }
+            val files = try { loader() } catch (_: Exception) { null }
             runOnUiThread {
                 primary.isEnabled = true
-                groups.clear()
-                if (result != null) { groups.addAll(result.groups); skipped = result.skipped.size }
-                adapter.notifyDataSetChanged()
-                if (groups.isEmpty()) {
-                    info.setText(R.string.org_none)
-                    deleteBox.visibility = View.GONE
-                    primary.setText(R.string.org_pick)
-                } else {
-                    deleteBox.visibility = View.VISIBLE
-                    primary.setText(R.string.org_start)
-                    updateSummary()
-                }
+                lastFiles = files ?: emptyList()
+                applyPlan()
             }
+        }
+    }
+
+    private fun applyPlan() {
+        val result = Organizer.plan(lastFiles, keepBestBox.isChecked)
+        groups.clear()
+        groups.addAll(result.groups)
+        skipped = result.skipped.size
+        adapter.notifyDataSetChanged()
+        if (groups.isEmpty()) {
+            info.setText(R.string.org_none)
+            deleteBox.visibility = View.GONE
+            keepBestBox.visibility = View.GONE
+            primary.setText(R.string.org_pick)
+        } else {
+            deleteBox.visibility = View.VISIBLE
+            keepBestBox.visibility = View.VISIBLE
+            primary.setText(R.string.org_start)
+            updateSummary()
         }
     }
 
@@ -168,6 +199,7 @@ class OrganizeActivity : AppCompatActivity() {
         if (eps.isNotEmpty()) s += " · E" + Organizer.pad(eps.first()) + "–E" + Organizer.pad(eps.last())
         if (g.missing.isNotEmpty()) s += "\n" + getString(R.string.org_missing, g.missing.joinToString(", ") { "E" + Organizer.pad(it) })
         if (g.hasDuplicates) s += "\n" + getString(R.string.org_dups)
+        if (g.dropped.isNotEmpty()) s += "\n" + getString(R.string.org_dropped, g.dropped.size)
         s += "\n" + if (g.needsSubtitles) getString(R.string.org_dest_folder, g.folderName) else getString(R.string.org_dest_root)
         return s
     }
@@ -203,14 +235,17 @@ class OrganizeActivity : AppCompatActivity() {
     }
 
     private fun start(sel: List<Group>, deleteOriginals: Boolean) {
-        val t = tree ?: return
+        val t = tree
+        if (t == null && sourceDir == null) return
         if (!StorageAccess.hasAccess(this)) { askStorage(); return }
         val outDir = StorageAccess.ensureDir()
         if (outDir == null) { Toast.makeText(this, R.string.storage_failed, Toast.LENGTH_LONG).show(); return }
         // Izin folder dipertahankan selama proses latar belakang berjalan; izin tulis dilepas setelah selesai.
-        try {
-            contentResolver.takePersistableUriPermission(t, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-        } catch (_: Exception) {}
+        if (t != null) {
+            try {
+                contentResolver.takePersistableUriPermission(t, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            } catch (_: Exception) {}
+        }
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)

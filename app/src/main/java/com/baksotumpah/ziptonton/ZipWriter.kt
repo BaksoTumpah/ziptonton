@@ -19,6 +19,15 @@ class ZipWriter(private val ch: FileChannel, private val z64Limit: Long = 0xFFFF
 
     private val entries = ArrayList<Entry>()
     private var pos = 0L
+
+    /** Posisi tulis saat ini (akhir data terakhir). */
+    val position: Long get() = pos
+
+    /** Lanjutkan ZIP yang terputus: [done] adalah file yang sudah selesai ditulis, [end] posisi akhirnya. */
+    fun resumeFrom(done: List<Entry>, end: Long) {
+        entries.addAll(done)
+        pos = end
+    }
     private val dosTime: Int
     private val dosDate: Int
 

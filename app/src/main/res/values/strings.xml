@@ -145,7 +145,7 @@
     <string name="org_file">%1$s (%2$d%%)</string>
     <string name="org_verifying">Memeriksa ZIP…</string>
     <string name="org_done">Selesai: %1$d ZIP dibuat, %2$d file asli dihapus.</string>
-    <string name="org_cancelled">Dibatalkan. %1$d ZIP sudah jadi, %2$d file asli dihapus. ZIP yang belum selesai dibuang dan file aslinya tidak diubah.</string>
+    <string name="org_cancelled">Dibatalkan. %1$d ZIP sudah jadi, %2$d file asli dihapus. ZIP yang belum selesai disimpan sebagian dan akan dilanjutkan saat kamu menjalankan Rapikan lagi; file aslinya tidak diubah.</string>
     <string name="org_failures">Bermasalah:\n%1$s</string>
     <string name="org_back_busy">Tekan Batal dulu untuk menghentikan</string>
     <string name="sub_info_file">Subtitle dari file</string>
@@ -181,4 +181,6 @@
     <string name="tidy_done">%1$d ZIP dipindah</string>
     <string name="tidy_problems">%1$d ZIP gagal dipindah</string>
     <string name="tidy_checking">Memeriksa folder ZipTonton…</string>
+    <string name="org_keep_best">Episode ganda: simpan kualitas tertinggi saja</string>
+    <string name="org_dropped">%1$d file kualitas lebih rendah dilewati (tetap di folder)</string>
 </resources>

@@ -63,7 +63,7 @@ class OrganizeService : Service() {
                 RunResult(0, 0, listOf(e.message ?: e.javaClass.simpleName), false)
             }
             // izin tulis hanya dibutuhkan selama proses; izin baca perpustakaan tidak disentuh
-            try { contentResolver.releasePersistableUriPermission(job.tree, Intent.FLAG_GRANT_WRITE_URI_PERMISSION) } catch (_: Exception) {}
+            job.tree?.let { t -> try { contentResolver.releasePersistableUriPermission(t, Intent.FLAG_GRANT_WRITE_URI_PERMISSION) } catch (_: Exception) {} }
             try { wake?.let { if (it.isHeld) it.release() } } catch (_: Exception) {}
             OrganizeState.result = res
             OrganizeState.running = false
