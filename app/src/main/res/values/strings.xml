@@ -183,4 +183,22 @@
     <string name="tidy_checking">Memeriksa folder ZipTonton…</string>
     <string name="org_keep_best">Episode ganda: simpan kualitas tertinggi saja</string>
     <string name="org_dropped">%1$d file kualitas lebih rendah dilewati (tetap di folder)</string>
+    <string name="menu_finished">Hapus film yang sudah tamat</string>
+    <string name="fin_none">Belum ada film yang semua partnya sudah ditonton sampai habis</string>
+    <string name="fin_title">Film yang sudah tamat</string>
+    <string name="fin_delete">Hapus</string>
+    <string name="fin_confirm_title">Hapus permanen?</string>
+    <string name="fin_confirm_msg">%1$d film (%2$s) akan dihapus dari penyimpanan. Tidak bisa dibatalkan.</string>
+    <string name="fin_done">%1$d film dihapus, %2$s dibebaskan</string>
+    <string name="bk_title">Cadangan ditemukan</string>
+    <string name="bk_msg">Ada cadangan progres tontonan dan pengaturan di folder ZipTonton. Pulihkan?</string>
+    <string name="bk_restore">Pulihkan</string>
+    <string name="bk_ignore">Abaikan</string>
+    <string name="watch_title">File film baru ditemukan</string>
+    <string name="watch_msg">Ada %1$d file film (%2$d judul) di DCIM/%3$s yang belum dirapikan. Rapikan sekarang?</string>
+    <string name="watch_go">Rapikan</string>
+    <string name="watch_later">Nanti</string>
+    <string name="watch_never">Jangan ingatkan</string>
+    <string name="menu_watch_on">Nyalakan pengingat folder MovieBox</string>
+    <string name="menu_watch_off">Matikan pengingat folder MovieBox</string>
 </resources>

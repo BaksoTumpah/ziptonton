@@ -199,6 +199,27 @@ class Store(context: Context) {
         e.apply()
     }
 
+    fun hasProgress(): Boolean = prefs.all.keys.any { it.startsWith("p|") }
+
+    /** Hapus semua data satu film (mis. setelah ZIP-nya dihapus). */
+    fun forgetFilm(film: String) {
+        val e = prefs.edit()
+        val prefixes = listOf("p|", "o|", "s|", "n|", "c|", "d|", "i|", "h|", "f|")
+        for (k in prefs.all.keys) {
+            val pre = prefixes.firstOrNull { k.startsWith(it) } ?: continue
+            val rest = k.substring(pre.length)
+            if (rest == film || rest.startsWith("$film|")) e.remove(k)
+        }
+        if (prefs.getString("last_film", null) == film) { e.remove("last_film"); e.remove("last_entry") }
+        e.apply()
+    }
+
+    // ---- Pengingat folder MovieBox ----
+    fun autoWatch(): Boolean = prefs.getString("auto_watch", "1") == "1"
+    fun setAutoWatch(v: Boolean) { prefs.edit().putString("auto_watch", if (v) "1" else "0").apply() }
+    fun lastWatchFp(): String? = prefs.getString("watch_fp", null)
+    fun setLastWatchFp(v: String) { prefs.edit().putString("watch_fp", v).apply() }
+
     // ---- Cadangan & pemulihan ----
 
     private val backupPrefixes = listOf("p|", "o|", "s|", "i|", "h|", "c|", "d|", "n|", "f|")

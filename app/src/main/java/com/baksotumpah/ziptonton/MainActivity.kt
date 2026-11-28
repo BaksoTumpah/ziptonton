@@ -3,6 +3,9 @@ package com.baksotumpah.ziptonton
 import android.Manifest
 import android.content.Intent
 import android.provider.Settings
+import android.os.Environment
+import android.provider.DocumentsContract
+import java.io.File
 import android.net.Uri
 import android.os.Bundle
 import android.view.LayoutInflater
@@ -151,6 +154,115 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ---- Cadangan otomatis, pengingat folder MovieBox, hapus film tamat ----
+
+    private var restoreAsked = false
+    private var watchChecked = false
+
+    override fun onStop() {
+        super.onStop()
+        io.execute { AutoBackup.save(applicationContext, store) }
+    }
+
+    /** Baru pasang / data kosong dan ada cadangan di folder ZipTonton: tawarkan memulihkan. */
+    private fun checkRestore() {
+        if (restoreAsked || !StorageAccess.hasAccess(this)) return
+        restoreAsked = true
+        if (store.hasProgress()) return
+        io.execute {
+            val text = AutoBackup.readText() ?: return@execute
+            runOnUiThread {
+                MaterialAlertDialogBuilder(this)
+                    .setTitle(R.string.bk_title)
+                    .setMessage(R.string.bk_msg)
+                    .setNegativeButton(R.string.bk_ignore, null)
+                    .setPositiveButton(R.string.bk_restore) { _, _ ->
+                        val n = store.importBackup(text)
+                        Toast.makeText(this, if (n < 0) getString(R.string.restore_invalid) else getString(R.string.restore_done, n), Toast.LENGTH_LONG).show()
+                        films = emptyList()
+                        onResume()
+                    }
+                    .show()
+            }
+        }
+    }
+
+    /** Ada film baru di DCIM/MovieBox? Tawarkan merapikan (sekali per perubahan isi folder). */
+    private fun checkMovieBox() {
+        if (watchChecked || !store.autoWatch() || !StorageAccess.hasAccess(this)) return
+        watchChecked = true
+        io.execute {
+            val dcim = File(Environment.getExternalStorageDirectory(), "DCIM")
+            val dir = dcim.listFiles()?.firstOrNull { it.isDirectory && it.name.equals("moviebox", ignoreCase = true) } ?: return@execute
+            val files = Organizer.listVideosInDir(dir)
+            val plan = Organizer.plan(files, false)
+            if (plan.groups.isEmpty()) return@execute
+            val fp = "${files.size}|${files.sumOf { it.size }}"
+            if (fp == store.lastWatchFp()) return@execute
+            runOnUiThread {
+                MaterialAlertDialogBuilder(this)
+                    .setTitle(R.string.watch_title)
+                    .setMessage(getString(R.string.watch_msg, plan.groups.sumOf { it.items.size }, plan.groups.map { it.title.lowercase() }.toSet().size, dir.name))
+                    .setNegativeButton(R.string.watch_later) { _, _ -> store.setLastWatchFp(fp) }
+                    .setNeutralButton(R.string.watch_never) { _, _ -> store.setAutoWatch(false) }
+                    .setPositiveButton(R.string.watch_go) { _, _ ->
+                        store.setLastWatchFp(fp)
+                        startActivity(Intent(this, OrganizeActivity::class.java).putExtra(OrganizeActivity.EXTRA_SOURCE_DIR, dir.absolutePath))
+                    }
+                    .show()
+            }
+        }
+    }
+
+    /** Daftar film yang semua partnya sudah ditonton sampai habis, dengan pilihan menghapusnya untuk membebaskan ruang. */
+    private fun deleteFinished() {
+        val done = films.filter { f -> f.videos.isNotEmpty() && f.videos.all { store.progress(f.key, it.name)?.finished == true } }
+        if (done.isEmpty()) { Toast.makeText(this, R.string.fin_none, Toast.LENGTH_LONG).show(); return }
+        val labels = done.map { it.title + " — " + Fmt.size(it.size) }.toTypedArray()
+        val checked = BooleanArray(done.size) { true }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.fin_title)
+            .setMultiChoiceItems(labels, checked) { _, i, c -> checked[i] = c }
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.fin_delete) { _, _ ->
+                val sel = done.filterIndexed { i, _ -> checked[i] }
+                if (sel.isNotEmpty()) {
+                    MaterialAlertDialogBuilder(this)
+                        .setTitle(R.string.fin_confirm_title)
+                        .setMessage(getString(R.string.fin_confirm_msg, sel.size, Fmt.size(sel.sumOf { it.size })))
+                        .setNegativeButton(R.string.cancel, null)
+                        .setPositiveButton(R.string.fin_delete) { _, _ -> performDelete(sel) }
+                        .show()
+                }
+            }
+            .show()
+    }
+
+    private fun performDelete(sel: List<Film>) {
+        io.execute {
+            var n = 0
+            var freed = 0L
+            val root = StorageAccess.dir()
+            for (f in sel) {
+                val ok = try {
+                    if (f.uri.scheme == "file") {
+                        val file = File(f.uri.path ?: "")
+                        val deleted = file.delete()
+                        val parent = file.parentFile
+                        if (deleted && parent != null && parent != root && parent.list()?.isEmpty() == true) parent.delete()   // folder judul yang jadi kosong
+                        deleted
+                    } else DocumentsContract.deleteDocument(contentResolver, f.uri)
+                } catch (_: Exception) { false }
+                if (ok) { n++; freed += f.size; store.forgetFilm(f.key) }
+            }
+            runOnUiThread {
+                Toast.makeText(this, getString(R.string.fin_done, n, Fmt.size(freed)), Toast.LENGTH_LONG).show()
+                films = emptyList()
+                onResume()
+            }
+        }
+    }
+
     private fun showSettings(anchor: View) {
         val me = this
         PopupMenu(me, anchor).apply {
@@ -161,6 +273,8 @@ class MainActivity : AppCompatActivity() {
             menu.add(0, 4, 4, R.string.menu_organize)
             menu.add(0, 5, 5, R.string.menu_zt_folder)
             menu.add(0, 6, 6, R.string.menu_tidy)
+            menu.add(0, 7, 7, R.string.menu_finished)
+            menu.add(0, 8, 8, if (store.autoWatch()) R.string.menu_watch_off else R.string.menu_watch_on)
             setOnMenuItemClickListener { item ->
                 when (item.itemId) {
                     1 -> Updater.checkNow(me)
@@ -169,6 +283,8 @@ class MainActivity : AppCompatActivity() {
                     4 -> startActivity(Intent(me, OrganizeActivity::class.java))
                     5 -> useZipTontonFolder()
                     6 -> tidyOldZips()
+                    7 -> deleteFinished()
+                    8 -> store.setAutoWatch(!store.autoWatch())
                 }
                 true
             }
@@ -211,6 +327,10 @@ class MainActivity : AppCompatActivity() {
             // Pertama kali: kalau izin sudah ada, langsung pakai/buat folder ZipTonton; kalau belum, tawarkan sekali
             if (StorageAccess.hasAccess(this) && !autoSetupFailed) { if (useZipTontonFolder()) return }
             else if (!StorageAccess.hasAccess(this) && !askedStorage) { askedStorage = true; showStoragePrompt() }
+        }
+        if (StorageAccess.hasAccess(this)) {
+            checkRestore()
+            if (restoreAsked) checkMovieBox()
         }
         val folder = store.folderUri
         onboarding.visibility = if (folder == null) View.VISIBLE else View.GONE

@@ -939,6 +939,7 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
+        Thread { AutoBackup.save(applicationContext, store) }.start()
         handler.removeCallbacks(subTick)
         cancelCountdown()
         saveNow()
