@@ -201,4 +201,13 @@
     <string name="watch_never">Jangan ingatkan</string>
     <string name="menu_watch_on">Nyalakan pengingat folder MovieBox</string>
     <string name="menu_watch_off">Matikan pengingat folder MovieBox</string>
+    <string name="add_sub">Tambah subtitle</string>
+    <string name="add_sub_need_zt">Tambah subtitle butuh film di folder ZipTonton (menu Pakai folder ZipTonton di halaman utama)</string>
+    <string name="add_sub_bad">Pilih file subtitle (.srt, .vtt, .ass, .ssa)</string>
+    <string name="add_sub_scope">Subtitle untuk</string>
+    <string name="add_sub_all">Semua part</string>
+    <string name="add_sub_one">Satu part…</string>
+    <string name="add_sub_pick_part">Pilih part</string>
+    <string name="add_sub_done">Subtitle ditambahkan: %1$s</string>
+    <string name="add_sub_fail">Gagal menyalin subtitle</string>
 </resources>

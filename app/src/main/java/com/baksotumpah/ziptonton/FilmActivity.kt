@@ -5,6 +5,9 @@ import android.net.Uri
 import android.os.Bundle
 import android.annotation.SuppressLint
 import android.text.InputFilter
+import android.provider.OpenableColumns
+import android.net.Uri
+import androidx.activity.result.contract.ActivityResultContracts
 import android.text.InputType
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -43,6 +46,84 @@ class FilmActivity : AppCompatActivity() {
     private var editMode = false   // tombol urutan & pensil hanya ada saat mode edit
     private val io = Executors.newSingleThreadExecutor()
 
+    private val pickSub = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) onSubPicked(uri)
+    }
+
+    // ---- Tambah subtitle: salin file .srt/.vtt/.ass ke folder film dengan nama yang cocok ----
+
+    private fun startAddSubtitle() {
+        val f = film
+        if (f == null || f.uri.scheme != "file") { Toast.makeText(this, R.string.add_sub_need_zt, Toast.LENGTH_LONG).show(); return }
+        pickSub.launch(arrayOf("*/*"))
+    }
+
+    private fun displayNameOf(uri: Uri): String? =
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+
+    private fun onSubPicked(uri: Uri) {
+        val picked = displayNameOf(uri) ?: uri.lastPathSegment ?: ""
+        if (!Subtitles.isSubName(picked)) { Toast.makeText(this, R.string.add_sub_bad, Toast.LENGTH_LONG).show(); return }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.add_sub_scope)
+            .setItems(arrayOf(getString(R.string.add_sub_all), getString(R.string.add_sub_one))) { _, which ->
+                if (which == 0) copySubtitle(uri, picked, null)
+                else {
+                    val names = parts.map { store.displayName(key, it.name) }.toTypedArray()
+                    MaterialAlertDialogBuilder(this)
+                        .setTitle(R.string.add_sub_pick_part)
+                        .setItems(names) { _, i -> copySubtitle(uri, picked, parts[i].name) }
+                        .setNegativeButton(R.string.cancel, null)
+                        .show()
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    /** [part] null = berlaku untuk semua part (nama mengikuti ZIP); selain itu nama mengikuti part tersebut. */
+    private fun copySubtitle(src: Uri, picked: String, part: String?) {
+        val zip = java.io.File(film?.uri?.path ?: return)
+        val dir = zip.parentFile ?: return
+        val base = if (part == null) zip.nameWithoutExtension else part.substringAfterLast('/').substringBeforeLast('.')
+        val lang = Subtitles.langOf(picked)?.second
+        val ext = picked.substringAfterLast('.').lowercase()
+        io.execute {
+            val ok = try {
+                var target = java.io.File(dir, base + (if (lang != null) ".$lang" else "") + ".$ext")
+                var n = 2
+                while (target.exists()) { target = java.io.File(dir, base + (if (lang != null) ".$lang" else "") + " ($n).$ext"); n++ }
+                val input = contentResolver.openInputStream(src) ?: throw java.io.IOException("tidak bisa dibuka")
+                input.use { ins ->
+                    target.outputStream().use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val r = ins.read(buf)
+                            if (r < 0) break
+                            total += r
+                            if (total > Subtitles.MAX_SIZE) throw java.io.IOException("file terlalu besar")
+                            out.write(buf, 0, r)
+                        }
+                    }
+                }
+                target.name
+            } catch (_: Exception) { null }
+            if (ok != null) {
+                // pindai ulang supaya subtitle baru dikenali (daftar di memori diperbarui)
+                try { store.folderUri?.let { Library.scan(this, Uri.parse(it)) } } catch (_: Exception) {}
+                val ixSubs = try { Library.loadIndexed(this, film?.uri ?: Uri.EMPTY).subs } catch (_: Exception) { emptyList() }
+                allSubs = Library.subsFor(key) ?: ixSubs
+            }
+            runOnUiThread {
+                if (ok != null) { Toast.makeText(this, getString(R.string.add_sub_done, ok), Toast.LENGTH_LONG).show(); adapter.rebuild() }
+                else Toast.makeText(this, R.string.add_sub_fail, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_film)
@@ -58,8 +139,11 @@ class FilmActivity : AppCompatActivity() {
                 menu.add(0, 1, 0, R.string.reset_progress)
                 menu.add(0, 2, 1, R.string.reset_order)
                 menu.add(0, 3, 2, if (store.hideWatched(key)) R.string.show_watched else R.string.hide_watched)
+                menu.add(0, 4, 3, R.string.add_sub)
                 setOnMenuItemClickListener { item ->
-                    if (item.itemId == 3) {
+                    if (item.itemId == 4) {
+                        startAddSubtitle()
+                    } else if (item.itemId == 3) {
                         store.setHideWatched(key, !store.hideWatched(key))
                         adapter.rebuild()
                     } else if (item.itemId == 2) {
