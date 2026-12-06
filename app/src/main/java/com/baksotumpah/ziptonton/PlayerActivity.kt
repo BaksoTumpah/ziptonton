@@ -39,6 +39,14 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import android.graphics.Color
+import android.view.ViewGroup
+import android.os.SystemClock
+import android.util.TypedValue
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.ui.CaptionStyleCompat
+import java.util.Locale
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -108,6 +116,12 @@ class PlayerActivity : AppCompatActivity() {
     private lateinit var restartBtn: MaterialButton
     private lateinit var introBtn: TextView
     private lateinit var ccBtn: TextView
+    private lateinit var moreBtn: TextView
+    private var boosting = false          // tahan layar = 2x sementara
+    private var boostPrev = 1f
+    private var sleepDeadline = 0L        // waktu (elapsedRealtime) film dijeda; 0 = tidak aktif
+    private var sleepAfterEpisode = false
+    private var tracksApplied = -1
     private lateinit var subText: TextView
     private lateinit var subPanel: View
     private lateinit var subInfo: TextView
@@ -235,6 +249,7 @@ class PlayerActivity : AppCompatActivity() {
         restartBtn = findViewById(R.id.restart)
         introBtn = findViewById(R.id.introBtn)
         ccBtn = findViewById(R.id.ccBtn)
+        moreBtn = findViewById(R.id.moreBtn)
         subText = findViewById(R.id.subText)
         subPanel = findViewById(R.id.subPanel)
         subInfo = findViewById(R.id.subInfo)
@@ -264,6 +279,7 @@ class PlayerActivity : AppCompatActivity() {
         restartBtn.setOnClickListener { player?.seekTo(0); restartBtn.visibility = View.GONE }
         introBtn.setOnClickListener { showIntroMenu() }
         ccBtn.setOnClickListener { showSubMenu() }
+        moreBtn.setOnClickListener { showMoreMenu() }
         findViewById<View>(R.id.subM1).setOnClickListener { adjustSub(-1_000L) }
         findViewById<View>(R.id.subM01).setOnClickListener { adjustSub(-100L) }
         findViewById<View>(R.id.subReset).setOnClickListener { adjustSub(null) }
@@ -399,6 +415,15 @@ class PlayerActivity : AppCompatActivity() {
 
         val detector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent) = true
+            override fun onLongPress(e: MotionEvent) {
+                // Tahan layar saat film jalan: 2x selama jari ditahan
+                val p = player ?: return
+                if (locked || drag != Drag.NONE || !p.isPlaying || boosting) return
+                boostPrev = p.playbackParameters.speed
+                boosting = true
+                p.playbackParameters = PlaybackParameters(2f)
+                showMode(getString(R.string.boost_2x))
+            }
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
                 if (locked) flashUnlock() else setControls(controls.visibility != View.VISIBLE)
                 return true
@@ -424,6 +449,10 @@ class PlayerActivity : AppCompatActivity() {
 
         layer.setOnTouchListener { v, ev ->
             detector.onTouchEvent(ev)
+            if (boosting && (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL)) {
+                endBoost()
+                return@setOnTouchListener true
+            }
             if (locked) return@setOnTouchListener true
             val w = v.width.toFloat(); val h = v.height.toFloat()
             when (ev.actionMasked) {
@@ -433,7 +462,7 @@ class PlayerActivity : AppCompatActivity() {
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = ev.x - x0; val dy = ev.y - y0
-                    if (drag == Drag.NONE && !nearEdge) {
+                    if (drag == Drag.NONE && !nearEdge && !boosting) {
                         if (abs(dx) > slop && abs(dx) > abs(dy) * 1.2f && (player?.duration ?: 0) > 0) {
                             drag = Drag.SEEK; startPos = player!!.currentPosition; target = startPos
                         } else if (abs(dy) > slop && abs(dy) > abs(dx) * 1.2f) {
@@ -545,6 +574,7 @@ class PlayerActivity : AppCompatActivity() {
         val sp = store.speed(filmKey)
         if (sp != 1f) p.playbackParameters = PlaybackParameters(sp)
         speedBtn.text = speedLabel(sp)
+        applySubStyle()
         refreshSpeedChips()
 
         store.fitMode(filmKey)?.let { i -> Fit.values().getOrNull(i)?.let { fit = it } }
@@ -613,7 +643,8 @@ class PlayerActivity : AppCompatActivity() {
         subPanel.visibility = View.GONE
         subOffsetMs = store.subOffset(filmKey, item.name)
         val pref = store.subPref(filmKey) ?: store.lastSubPref()
-        activeSub = if (pref == "off") null else (curSubs.firstOrNull { it.label == pref } ?: curSubs.firstOrNull())
+        val emb = store.trackPref(filmKey, "t")   // subtitle di dalam video dipilih: jangan tampilkan dobel
+        activeSub = if (pref == "off" || (emb != null && emb != "off")) null else (curSubs.firstOrNull { it.label == pref } ?: curSubs.firstOrNull())
         activateSub()
     }
 
@@ -624,7 +655,7 @@ class PlayerActivity : AppCompatActivity() {
         renderSub()
         if (sub == null) return
         io.execute {
-            val parsed = try { SubtitleParser.parse(sub.name, SubtitleParser.decode(readSubBytes(sub))) } catch (_: Exception) { emptyList() }
+            val parsed = try { SubtitleParser.parse(sub.name, SubtitleParser.decode(readSubBytes(sub), sub.language)) } catch (_: Exception) { emptyList() }
             runOnUiThread {
                 if (gen == subGen && !isFinishing && !isDestroyed) { cues = parsed; renderSub() }
             }
@@ -684,6 +715,193 @@ class PlayerActivity : AppCompatActivity() {
         return parts.joinToString("\n")
     }
 
+    // ---------------- Lainnya: trek audio, subtitle di dalam video, ukuran/posisi subtitle, timer tidur ----------------
+
+    private fun endBoost() {
+        if (!boosting) return
+        boosting = false
+        player?.playbackParameters = PlaybackParameters(boostPrev)
+    }
+
+    private fun groupsOf(type: Int): List<Tracks.Group> =
+        player?.currentTracks?.groups?.filter { it.type == type } ?: emptyList()
+
+    private fun trackLabel(g: Tracks.Group, i: Int, kind: Int): String {
+        val f = g.getTrackFormat(0)
+        f.label?.takeIf { it.isNotBlank() }?.let { return it }
+        f.language?.takeIf { it.isNotBlank() && it != "und" }?.let { code ->
+            val name = Locale(code).getDisplayLanguage(Locale("id"))
+            if (name.isNotBlank()) return name.replaceFirstChar { it.uppercase() }
+        }
+        return getString(if (kind == C.TRACK_TYPE_AUDIO) R.string.audio_n else R.string.emb_n, i + 1)
+    }
+
+    private fun selectAudio(g: Tracks.Group) {
+        val p = player ?: return
+        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+            .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, 0)).build()
+    }
+
+    /** Subtitle yang tertanam di dalam video (di luar subtitle file). Dimatikan secara bawaan. */
+    private fun setEmbeddedEnabled(on: Boolean, g: Tracks.Group? = null) {
+        val p = player ?: return
+        val b = p.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !on)
+        if (on && g != null) b.setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, 0))
+        p.trackSelectionParameters = b.build()
+    }
+
+    private fun applySubStyle() {
+        store.subSize()?.let { subText.setTextSize(TypedValue.COMPLEX_UNIT_SP, it) }
+        store.subPos()?.let { lvl ->
+            val lp = subText.layoutParams as ViewGroup.MarginLayoutParams
+            lp.bottomMargin = ((when (lvl) { 0 -> 24 else -> if (lvl >= 2) 120 else 64 }) * resources.displayMetrics.density).toInt()
+            subText.layoutParams = lp
+        }
+        // subtitle tertanam: huruf putih berbayangan, tanpa latar
+        playerView.subtitleView?.setStyle(CaptionStyleCompat(Color.WHITE, Color.TRANSPARENT, Color.TRANSPARENT, CaptionStyleCompat.EDGE_TYPE_OUTLINE, Color.BLACK, null))
+    }
+
+    private val sleepTick = object : Runnable {
+        override fun run() {
+            if (sleepDeadline <= 0L) return
+            if (SystemClock.elapsedRealtime() >= sleepDeadline) {
+                sleepDeadline = 0L
+                player?.pause()
+                cancelCountdown()
+                setControls(true)
+                showMode(getString(R.string.sleep_fired))
+                return
+            }
+            handler.postDelayed(this, 1_000)
+        }
+    }
+
+    private fun sleepLeftMin(): Int =
+        if (sleepDeadline > 0L) ((sleepDeadline - SystemClock.elapsedRealtime()) / 60_000 + 1).toInt().coerceAtLeast(1) else 0
+
+    private fun showMoreMenu() {
+        handler.removeCallbacks(hideControls)
+        val menu = PopupMenu(this, moreBtn)
+        if (groupsOf(C.TRACK_TYPE_AUDIO).size > 1) menu.menu.add(0, 1, 1, R.string.more_audio)
+        if (groupsOf(C.TRACK_TYPE_TEXT).isNotEmpty()) menu.menu.add(0, 2, 2, R.string.more_emb_sub)
+        menu.menu.add(0, 3, 3, R.string.more_sub_size)
+        menu.menu.add(0, 4, 4, R.string.more_sub_pos)
+        val left = sleepLeftMin()
+        menu.menu.add(0, 5, 5, when {
+            sleepAfterEpisode -> getString(R.string.more_sleep) + ": " + getString(R.string.sleep_after)
+            left > 0 -> getString(R.string.more_sleep_left, left)
+            else -> getString(R.string.more_sleep)
+        })
+        menu.setOnMenuItemClickListener { item ->
+            moreBtn.post {
+                when (item.itemId) {
+                    1 -> pickAudio()
+                    2 -> pickEmbeddedSub()
+                    3 -> pickSubSize()
+                    4 -> pickSubPos()
+                    5 -> pickSleep()
+                }
+            }
+            true
+        }
+        menu.setOnDismissListener { bumpControls() }
+        menu.show()
+    }
+
+    private fun pickAudio() {
+        val groups = groupsOf(C.TRACK_TYPE_AUDIO)
+        val menu = PopupMenu(this, moreBtn)
+        groups.forEachIndexed { i, g -> menu.menu.add(0, i, i, trackLabel(g, i, C.TRACK_TYPE_AUDIO)) }
+        menu.setOnMenuItemClickListener { item ->
+            val g = groups.getOrNull(item.itemId)
+            if (g != null) {
+                selectAudio(g)
+                val label = trackLabel(g, item.itemId, C.TRACK_TYPE_AUDIO)
+                store.setTrackPref(filmKey, "a", label)
+                showMode(label)
+            }
+            true
+        }
+        menu.setOnDismissListener { bumpControls() }
+        menu.show()
+    }
+
+    private fun pickEmbeddedSub() {
+        val groups = groupsOf(C.TRACK_TYPE_TEXT)
+        val menu = PopupMenu(this, moreBtn)
+        menu.menu.add(0, 0, 0, R.string.emb_off)
+        groups.forEachIndexed { i, g -> menu.menu.add(0, i + 1, i + 1, trackLabel(g, i, C.TRACK_TYPE_TEXT)) }
+        menu.setOnMenuItemClickListener { item ->
+            if (item.itemId == 0) {
+                setEmbeddedEnabled(false)
+                store.setTrackPref(filmKey, "t", "off")
+                showMode(getString(R.string.emb_off))
+            } else {
+                groups.getOrNull(item.itemId - 1)?.let { g ->
+                    val label = trackLabel(g, item.itemId - 1, C.TRACK_TYPE_TEXT)
+                    setEmbeddedEnabled(true, g)
+                    store.setTrackPref(filmKey, "t", label)
+                    activeSub = null; activateSub()      // jangan tampil dobel dengan subtitle file
+                    showMode(label)
+                }
+            }
+            true
+        }
+        menu.setOnDismissListener { bumpControls() }
+        menu.show()
+    }
+
+    private fun pickSubSize() {
+        val sizes = listOf(R.string.size_small to 14f, R.string.size_medium to 18f, R.string.size_large to 22f, R.string.size_xl to 28f)
+        val menu = PopupMenu(this, moreBtn)
+        sizes.forEachIndexed { i, s -> menu.menu.add(0, i, i, s.first) }
+        menu.setOnMenuItemClickListener { item ->
+            sizes.getOrNull(item.itemId)?.let { (res, sp) ->
+                store.setSubSize(sp); applySubStyle(); showMode(getString(res))
+            }
+            true
+        }
+        menu.setOnDismissListener { bumpControls() }
+        menu.show()
+    }
+
+    private fun pickSubPos() {
+        val levels = listOf(R.string.pos_low, R.string.pos_mid, R.string.pos_high)
+        val menu = PopupMenu(this, moreBtn)
+        levels.forEachIndexed { i, r -> menu.menu.add(0, i, i, r) }
+        menu.setOnMenuItemClickListener { item ->
+            levels.getOrNull(item.itemId)?.let { r ->
+                store.setSubPos(item.itemId); applySubStyle(); showMode(getString(r))
+            }
+            true
+        }
+        menu.setOnDismissListener { bumpControls() }
+        menu.show()
+    }
+
+    private fun pickSleep() {
+        val menu = PopupMenu(this, moreBtn)
+        menu.menu.add(0, 0, 0, R.string.sleep_off)
+        listOf(15, 30, 45, 60).forEachIndexed { i, m -> menu.menu.add(0, m, i + 1, getString(R.string.sleep_min, m)) }
+        menu.menu.add(0, 999, 9, R.string.sleep_after)
+        menu.setOnMenuItemClickListener { item ->
+            handler.removeCallbacks(sleepTick)
+            when (item.itemId) {
+                0 -> { sleepDeadline = 0L; sleepAfterEpisode = false; showMode(getString(R.string.sleep_off)) }
+                999 -> { sleepDeadline = 0L; sleepAfterEpisode = true; showMode(getString(R.string.sleep_set, getString(R.string.sleep_after))) }
+                else -> {
+                    sleepAfterEpisode = false
+                    sleepDeadline = SystemClock.elapsedRealtime() + item.itemId * 60_000L
+                    handler.postDelayed(sleepTick, 1_000)
+                    showMode(getString(R.string.sleep_set, getString(R.string.sleep_min, item.itemId)))
+                }
+            }
+            true
+        }
+        menu.setOnDismissListener { bumpControls() }
+        menu.show()
+    }
+
     private fun showSubMenu() {
         handler.removeCallbacks(hideControls)
         val menu = PopupMenu(this, ccBtn)
@@ -694,6 +912,7 @@ class PlayerActivity : AppCompatActivity() {
             when {
                 item.itemId == 0 -> {
                     activeSub = null
+                    store.setTrackPref(filmKey, "t", "off"); setEmbeddedEnabled(false)
                     store.setSubPref(filmKey, "off")
                     activateSub()
                     showMode(getString(R.string.sub_off))
@@ -701,6 +920,7 @@ class PlayerActivity : AppCompatActivity() {
                 item.itemId == 100 -> { updateSubInfo(); subPanel.visibility = View.VISIBLE }
                 else -> curSubs.getOrNull(item.itemId - 1)?.let { s ->
                     activeSub = s
+                    store.setTrackPref(filmKey, "t", "off"); setEmbeddedEnabled(false)
                     store.setSubPref(filmKey, s.label)
                     activateSub()
                     showMode(s.label)
@@ -798,6 +1018,21 @@ class PlayerActivity : AppCompatActivity() {
             if (isPlaying) bumpControls() else handler.removeCallbacks(hideControls)
         }
 
+        override fun onTracksChanged(tracks: Tracks) {
+            val idx = player?.currentMediaItemIndex ?: return
+            if (tracksApplied == idx) return
+            val audio = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+            val text = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+            if (audio.isEmpty() && text.isEmpty()) return
+            tracksApplied = idx
+            store.trackPref(filmKey, "a")?.let { pref ->
+                audio.withIndex().firstOrNull { trackLabel(it.value, it.index, C.TRACK_TYPE_AUDIO) == pref }?.let { selectAudio(it.value) }
+            }
+            val tp = store.trackPref(filmKey, "t")
+            val g = if (tp != null && tp != "off") text.withIndex().firstOrNull { trackLabel(it.value, it.index, C.TRACK_TYPE_TEXT) == tp } else null
+            if (g != null) setEmbeddedEnabled(true, g.value) else setEmbeddedEnabled(false)
+        }
+
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             if (playWhenReady) { cancelCountdown(); return }
             if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
@@ -805,7 +1040,11 @@ class PlayerActivity : AppCompatActivity() {
                 videos.getOrNull(currentIdx)?.let {
                     store.markFinished(filmKey, it.name, p.duration.takeIf { d -> d > 0 } ?: lastDur)
                 }
-                if (p.hasNextMediaItem()) startCountdown() else setControls(true)
+                if (sleepAfterEpisode) {
+                    sleepAfterEpisode = false
+                    showMode(getString(R.string.sleep_fired))
+                    setControls(true)
+                } else if (p.hasNextMediaItem()) startCountdown() else setControls(true)
             }
         }
 
@@ -934,6 +1173,7 @@ class PlayerActivity : AppCompatActivity() {
         saveNow()
         captureScene()
         saveViewSettings()
+        endBoost()
         player?.pause()   // Home / pindah aplikasi / layar mati: film langsung berhenti
     }
 

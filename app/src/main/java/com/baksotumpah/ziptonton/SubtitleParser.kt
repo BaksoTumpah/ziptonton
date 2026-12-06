@@ -15,13 +15,42 @@ object SubtitleParser {
     private val TAG_BRACE = Regex("\\{[^}]*\\}")
 
     /** UTF-8/UTF-16 (dengan BOM); kalau bukan UTF-8 yang valid dianggap Windows-1252 (umum di file lama). */
-    fun decode(b: ByteArray): String {
+    private val LEGACY = mapOf(
+        "ar" to "windows-1256", "th" to "windows-874", "ja" to "Shift_JIS", "ko" to "EUC-KR",
+        "zh" to "GBK", "he" to "windows-1255", "ru" to "windows-1251", "uk" to "windows-1251", "bg" to "windows-1251",
+        "tr" to "windows-1254", "el" to "windows-1253", "pl" to "windows-1250", "cs" to "windows-1250", "hu" to "windows-1250"
+    )
+
+    /** UTF-16 tanpa BOM: banyak byte nol di posisi genap atau ganjil. */
+    private fun utf16Guess(b: ByteArray): Charset? {
+        val n = minOf(b.size, 4000)
+        if (n < 8) return null
+        var even = 0; var odd = 0
+        for (i in 0 until n) if (b[i] == 0.toByte()) { if (i % 2 == 0) even++ else odd++ }
+        val limit = n / 5
+        return when {
+            odd > limit && even < n / 50 -> Charsets.UTF_16LE
+            even > limit && odd < n / 50 -> Charsets.UTF_16BE
+            else -> null
+        }
+    }
+
+    /** [langHint] (kode bahasa dari nama file, mis. "ar") menentukan sandi lama yang dipakai kalau bukan UTF-8. */
+    fun decode(b: ByteArray, langHint: String?): String {
+        utf16Guess(b)?.let { if (!(b.size >= 2 && (b[0] == 0xFF.toByte() || b[0] == 0xFE.toByte()))) return String(b, it) }
+        val legacy = langHint?.let { LEGACY[it] }?.let { name -> try { Charset.forName(name) } catch (_: Exception) { null } }
+        return decodeWith(b, legacy ?: Charset.forName("windows-1252"))
+    }
+
+    fun decode(b: ByteArray): String = decode(b, null)
+
+    private fun decodeWith(b: ByteArray, fallback: Charset): String {
         if (b.size >= 3 && b[0] == 0xEF.toByte() && b[1] == 0xBB.toByte() && b[2] == 0xBF.toByte()) return String(b, 3, b.size - 3, Charsets.UTF_8)
         if (b.size >= 2 && b[0] == 0xFF.toByte() && b[1] == 0xFE.toByte()) return String(b, 2, b.size - 2, Charsets.UTF_16LE)
         if (b.size >= 2 && b[0] == 0xFE.toByte() && b[1] == 0xFF.toByte()) return String(b, 2, b.size - 2, Charsets.UTF_16BE)
         val dec = Charsets.UTF_8.newDecoder()
             .onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
-        return try { dec.decode(ByteBuffer.wrap(b)).toString() } catch (_: CharacterCodingException) { String(b, Charset.forName("windows-1252")) }
+        return try { dec.decode(ByteBuffer.wrap(b)).toString() } catch (_: CharacterCodingException) { String(b, fallback) }
     }
 
     fun parse(fileName: String, text: String): List<Cue> {

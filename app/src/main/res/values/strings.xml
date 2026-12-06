@@ -210,4 +210,26 @@
     <string name="add_sub_pick_part">Pilih part</string>
     <string name="add_sub_done">Subtitle ditambahkan: %1$s</string>
     <string name="add_sub_fail">Gagal menyalin subtitle</string>
+    <string name="more_audio">Trek audio</string>
+    <string name="more_emb_sub">Subtitle di dalam video</string>
+    <string name="more_sub_size">Ukuran teks subtitle</string>
+    <string name="more_sub_pos">Posisi subtitle</string>
+    <string name="more_sleep">Timer tidur</string>
+    <string name="more_sleep_left">Timer tidur (sisa %1$d mnt)</string>
+    <string name="sleep_off">Timer mati</string>
+    <string name="sleep_after">Setelah episode ini</string>
+    <string name="sleep_min">%1$d menit</string>
+    <string name="sleep_set">Timer tidur: %1$s</string>
+    <string name="sleep_fired">Timer tidur: film dijeda</string>
+    <string name="size_small">Kecil</string>
+    <string name="size_medium">Sedang</string>
+    <string name="size_large">Besar</string>
+    <string name="size_xl">Sangat besar</string>
+    <string name="pos_low">Rendah</string>
+    <string name="pos_mid">Tengah</string>
+    <string name="pos_high">Tinggi</string>
+    <string name="audio_n">Audio %1$d</string>
+    <string name="emb_n">Subtitle %1$d</string>
+    <string name="emb_off">Subtitle di dalam video: mati</string>
+    <string name="boost_2x">2×</string>
 </resources>

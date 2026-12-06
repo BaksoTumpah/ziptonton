@@ -106,6 +106,21 @@ class Store(context: Context) {
         prefs.edit().apply { if (clean.isNullOrEmpty()) remove(aliasKey(film, entry)) else putString(aliasKey(film, entry), clean) }.apply()
     }
 
+    // ---- Trek audio / subtitle di dalam video per film (kind: "a" audio, "t" subtitle tertanam) ----
+
+    fun trackPref(film: String, kind: String): String? = prefs.getString("t|$film|$kind", null)
+
+    fun setTrackPref(film: String, kind: String, v: String?) {
+        prefs.edit().apply { if (v.isNullOrEmpty()) remove("t|$film|$kind") else putString("t|$film|$kind", v) }.apply()
+    }
+
+    // ---- Ukuran (sp) dan posisi (0 rendah, 1 tengah, 2 tinggi) teks subtitle; null = bawaan ----
+
+    fun subSize(): Float? = prefs.getString("sub_size", null)?.toFloatOrNull()
+    fun setSubSize(v: Float) { prefs.edit().putString("sub_size", v.toString()).apply() }
+    fun subPos(): Int? = prefs.getString("sub_pos", null)?.toIntOrNull()
+    fun setSubPos(v: Int) { prefs.edit().putString("sub_pos", v.toString()).apply() }
+
     // ---- Pilihan subtitle per film: "off" atau label track (mis. "Indonesia"); null = belum memilih ----
 
     fun subPref(film: String): String? = prefs.getString("c|$film", null)
@@ -180,7 +195,7 @@ class Store(context: Context) {
     /** Pindahkan semua data satu film (progres, urutan, nama, kecepatan, subtitle, intro) ke kunci baru, mis. saat ZIP dipindah folder. */
     fun renameFilm(old: String, new: String) {
         val e = prefs.edit()
-        val prefixes = listOf("p|", "o|", "s|", "n|", "c|", "d|", "i|", "h|", "f|")
+        val prefixes = listOf("p|", "o|", "s|", "n|", "c|", "d|", "i|", "h|", "f|", "t|")
         for ((k, v) in prefs.all) {
             val pre = prefixes.firstOrNull { k.startsWith(it) } ?: continue
             val rest = k.substring(pre.length)
@@ -204,7 +219,7 @@ class Store(context: Context) {
     /** Hapus semua data satu film (mis. setelah ZIP-nya dihapus). */
     fun forgetFilm(film: String) {
         val e = prefs.edit()
-        val prefixes = listOf("p|", "o|", "s|", "n|", "c|", "d|", "i|", "h|", "f|")
+        val prefixes = listOf("p|", "o|", "s|", "n|", "c|", "d|", "i|", "h|", "f|", "t|")
         for (k in prefs.all.keys) {
             val pre = prefixes.firstOrNull { k.startsWith(it) } ?: continue
             val rest = k.substring(pre.length)
@@ -222,8 +237,8 @@ class Store(context: Context) {
 
     // ---- Cadangan & pemulihan ----
 
-    private val backupPrefixes = listOf("p|", "o|", "s|", "i|", "h|", "c|", "d|", "n|", "f|")
-    private val backupKeys = setOf("last_film", "last_entry")
+    private val backupPrefixes = listOf("p|", "o|", "s|", "i|", "h|", "c|", "d|", "n|", "f|", "t|")
+    private val backupKeys = setOf("last_film", "last_entry", "sub_size", "sub_pos")
     private fun backupable(k: String) = k in backupKeys || backupPrefixes.any { k.startsWith(it) }
 
     /** Semua progres, urutan part, kecepatan, penanda intro. Folder tidak ikut (izin folder tidak bisa dipindah). */
